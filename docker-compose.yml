@@ -1,0 +1,19 @@
+# Local SQL Server target for clone-all.ps1.
+# Start it with:  docker compose up -d
+# The SA password is read from .env (LOCAL_SQL_PASSWORD) -- copy .env.example to .env first.
+services:
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: mssql-local
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "${LOCAL_SQL_PASSWORD}"
+      MSSQL_PID: "Developer"
+    ports:
+      - "1433:1433"
+    volumes:
+      - mssql-data:/var/opt/mssql
+    restart: unless-stopped
+
+volumes:
+  mssql-data:

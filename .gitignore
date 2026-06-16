@@ -1,0 +1,6 @@
+# Secrets / local config
+.env
+
+# Build + run artifacts
+*.bacpac
+*.log
