@@ -98,12 +98,24 @@ Faster export by forcing a higher copy tier, and keep the artifacts:
 .\clone-all.ps1 -CopyTier S12 -KeepCopy -KeepBacpac
 ```
 
+### Cloning a DB whose connection string has no `Initial Catalog`
+
+If the source connection string is a shared one that does **not** name a database (no
+`Initial Catalog=` / `Database=`), pass the database name with `-SourceDb`. The script
+injects it into the connection string, so tier detection and every source read target that
+DB:
+
+```powershell
+.\clone-all.ps1 -SourceEnvVar MY_SHARED_CONNSTR -SourceDb the_db_to_clone -LocalDb my_local_db
+```
+
 ### Parameters
 
 | Parameter                  | Default                         | Meaning |
 |----------------------------|---------------------------------|---------|
 | `-SourceConnectionString`  | *(from env)*                    | Full source conn string. If empty, read from the env var named by `-SourceEnvVar`. |
 | `-SourceEnvVar`            | `SOURCE_SQL_CONNSTR`            | Name of the env var holding the source conn string. |
+| `-SourceDb`                | *(from conn string / env `SOURCE_SQL_DB`)* | Source database name. Overrides `Initial Catalog`. Use when the conn string names no database. |
 | `-CopyTier`                | *(auto)*                        | `SERVICE_OBJECTIVE` for the temp copy (e.g. `S6`, `S12`, `GP_S_Gen5_2`). Empty = **auto-match the source DB's current tier**. |
 | `-LocalServer`             | `localhost,1433`                | Target SQL Server. |
 | `-LocalUser`               | `sa`                            | Target login. |

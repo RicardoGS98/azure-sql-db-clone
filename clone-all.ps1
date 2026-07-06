@@ -16,6 +16,7 @@
 # variables (process / User / Machine registry, so a fresh `setx` is seen
 # without a restart):
 #   -SourceConnectionString  <-  env var named by -SourceEnvVar (default SOURCE_SQL_CONNSTR)
+#   -SourceDb                <-  env var SOURCE_SQL_DB (else the conn string's Initial Catalog)
 #   -LocalPassword           <-  env var LOCAL_SQL_PASSWORD
 #
 # Everything is logged with timestamps to <WorkDir>\clone-all.log
@@ -25,6 +26,7 @@ param(
     # --- source (Azure SQL) ---
     [string]$SourceConnectionString = '',                 # full source conn string; if empty, read from env
     [string]$SourceEnvVar           = 'SOURCE_SQL_CONNSTR',# env var holding the source conn string
+    [string]$SourceDb               = '',                  # source DB name; overrides Initial Catalog. Empty = env SOURCE_SQL_DB, else the conn string's Initial Catalog/Database.
 
     # --- copy tier ---
     [string]$CopyTier               = '',                  # SERVICE_OBJECTIVE for the temp copy. Empty = auto-match the source DB's current tier.
@@ -126,8 +128,14 @@ try {
     if (-not $LocalPassword) { $LocalPassword = Resolve-EnvVar 'LOCAL_SQL_PASSWORD' }
     if (-not $LocalPassword) { throw "No local password. Pass -LocalPassword or set env var LOCAL_SQL_PASSWORD." }
 
-    $srcDb = Get-ConnField $cs @('Initial Catalog', 'Database')
-    if (-not $srcDb) { throw "Could not read the source database name from the connection string (need 'Initial Catalog=' or 'Database=')." }
+    # source DB name: parameter wins, else env SOURCE_SQL_DB, else the conn string's catalog
+    $srcDb = $SourceDb
+    if (-not $srcDb) { $srcDb = Resolve-EnvVar 'SOURCE_SQL_DB' }
+    if (-not $srcDb) { $srcDb = Get-ConnField $cs @('Initial Catalog', 'Database') }
+    if (-not $srcDb) { throw "Could not determine the source database name. Pass -SourceDb, set env SOURCE_SQL_DB, or include 'Initial Catalog=' in the connection string." }
+    # make every source read target the source DB even when the conn string carried no
+    # catalog (e.g. a shared app conn string). Set-Catalog is idempotent when one exists.
+    $cs = Set-Catalog $cs $srcDb
 
     if (-not $LocalDb)    { $LocalDb    = $srcDb }
     if (-not $CopyDbName) { $CopyDbName = "$srcDb-clonetmp" }
