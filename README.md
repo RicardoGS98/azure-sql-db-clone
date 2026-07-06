@@ -84,13 +84,17 @@ Simplest run — everything from environment variables / defaults:
 powershell -NoProfile -ExecutionPolicy Bypass -File clone-all.ps1
 ```
 
-Pass connection details inline instead of via env vars:
+Pass connection details inline instead of via env vars. `-LocalPassword` is a
+**`SecureString`**, so convert a literal (or prompt) rather than passing plain text:
 
 ```powershell
 .\clone-all.ps1 `
   -SourceConnectionString 'Server=tcp:myserver.database.windows.net,1433;Initial Catalog=appdb;User ID=admin;Password=***;Encrypt=True' `
-  -LocalPassword 'Local_Dev#2026!'
+  -LocalPassword (Read-Host 'Local SQL password' -AsSecureString)
 ```
+
+Most of the time you don't pass it at all — set `LOCAL_SQL_PASSWORD` (the script reads
+that env var and wraps it in a `SecureString` for you).
 
 Faster export by forcing a higher copy tier, and keep the artifacts:
 
@@ -119,7 +123,7 @@ DB:
 | `-CopyTier`                | *(auto)*                        | `SERVICE_OBJECTIVE` for the temp copy (e.g. `S6`, `S12`, `GP_S_Gen5_2`). Empty = **auto-match the source DB's current tier**. |
 | `-LocalServer`             | `localhost,1433`                | Target SQL Server. |
 | `-LocalUser`               | `sa`                            | Target login. |
-| `-LocalPassword`           | *(from env `LOCAL_SQL_PASSWORD`)* | Target password. Required (param or env). |
+| `-LocalPassword`           | *(from env `LOCAL_SQL_PASSWORD`)* | Target password, a **`SecureString`**. Required (param or env). Reaches the local server via `SqlCredential`, never a connection string. |
 | `-LocalDb`                 | *(= source DB name)*            | Name of the local database to (re)create. |
 | `-CopyDbName`              | `<sourceDb>-clonetmp`           | Name of the temporary Azure copy. |
 | `-BacpacPath`              | `<WorkDir>\<sourceDb>.bacpac`   | Where the `.bacpac` is written. |
@@ -157,6 +161,13 @@ can retry; it prints the exact `DROP DATABASE` to run when you're done.
   `-LocalDb` at something you care about.
 - Never commit real connection strings or passwords. `.env`, `*.bacpac`, and `*.log`
   are git-ignored.
+- **Local password handling.** `-LocalPassword` is a `SecureString`; it reaches the local
+  SQL Server through `SqlCredential`, so it is never placed in a connection string or the
+  transcript. The one unavoidable exposure is the `sqlpackage` import: that CLI has no
+  secure password input, so the password is briefly decrypted and passed as a command-line
+  argument (visible to other processes on the same machine while the import runs). This is
+  a **local dev login**, so the exposure is bounded to your own machine — don't reuse that
+  password anywhere that matters.
 
 ## Troubleshooting
 
