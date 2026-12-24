@@ -9,6 +9,13 @@ services:
       ACCEPT_EULA: "Y"
       MSSQL_SA_PASSWORD: "${LOCAL_SQL_PASSWORD}"
       MSSQL_PID: "Developer"
+      # Sin esto, 'max server memory' vale 2147483647 MB: SQL Server hace crecer su buffer
+      # pool hasta el techo del VM de WSL y no lo devuelve nunca. Tras importar un bacpac
+      # grande se queda instalado ahi, y cualquier trabajo pesado del host -sqlpackage
+      # exportando, que corre FUERA del contenedor- se encuentra la maquina ya sin margen.
+      MSSQL_MEMORY_LIMIT_MB: "4096"
+    # Segundo cinturon, por si el de dentro falla: tope duro del contenedor.
+    mem_limit: 6g
     ports:
       - "1433:1433"
     volumes:

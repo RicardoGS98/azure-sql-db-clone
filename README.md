@@ -13,10 +13,11 @@ The script runs five phases end to end:
 |---|---------|--------------|
 | 0 | Detect  | Reads the source DB's current tier (edition + service objective). |
 | 1 | Copy    | `CREATE DATABASE ... AS COPY OF` on the Azure server → a transactionally-consistent snapshot. The copy's tier auto-matches the source (override with `-CopyTier`). |
+| 1b | Wipe   | *Only with `-ExcludeTableData`*: empties those tables **on the copy**, so they clone with schema but no rows. |
 | 2 | Export  | `sqlpackage /Action:Export` the **copy** → a local `.bacpac`. |
 | 3 | Import  | `sqlpackage /Action:Import` the `.bacpac` → your local server (drops the existing local DB first). |
 | 4 | Verify  | Compares table presence and per-table row counts between copy and local. |
-| 5 | Cleanup | Drops the Azure copy (stops billing) and removes the `.bacpac`. |
+| 5 | Cleanup | Drops the Azure copy (stops billing). The `.bacpac` is **kept** in `-WorkDir` unless you pass `-KeepBacpac:$false`. |
 
 ### Why a copy instead of reading the source directly?
 
@@ -96,10 +97,46 @@ Pass connection details inline instead of via env vars. `-LocalPassword` is a
 Most of the time you don't pass it at all — set `LOCAL_SQL_PASSWORD` (the script reads
 that env var and wraps it in a `SecureString` for you).
 
-Faster export by forcing a higher copy tier, and keep the artifacts:
+Faster export by forcing a higher copy tier, and keep the Azure copy too:
 
 ```powershell
-.\clone-all.ps1 -CopyTier S12 -KeepCopy -KeepBacpac
+.\clone-all.ps1 -CopyTier S12 -KeepCopy
+```
+
+The `.bacpac` is kept by default (next to the script, or wherever `-WorkDir` points), so a
+re-import needs no second Azure copy. Drop it after a verified import with:
+
+```powershell
+.\clone-all.ps1 -KeepBacpac:$false
+```
+
+### Producing only the `.bacpac`, without touching the local database
+
+Phase 3 drops and recreates the local target on every run, so a plain clone is not safe when
+the local database holds work you want to keep. `-ExportOnly` stops once the file exists:
+
+```powershell
+.\clone-all.ps1 -ExportOnly
+```
+
+Phases 0–2 run as usual (detect, Azure copy, export), phases 3 and 4 are skipped, and phase 5
+still drops the Azure copy so it stops billing. Nothing on the local server is opened, created
+or dropped, and the copy's table and row counts are written to the log as the baseline a later
+import has to reproduce.
+
+### Recovering from a run that was killed
+
+`try/catch/finally` does not run when the process is killed outright — an out-of-memory
+reaper, `Ctrl-C`, a closed window. Phase 5 never fires and the Azure copy keeps billing with
+nobody told. Two things cover that:
+
+- The exact `DROP DATABASE` is written to `clone-all.log` the moment the copy is created, not
+  at the end, so a killed run still leaves the remedy behind.
+- `.\clone-all.ps1 -CleanupOrphans` scans the source server for `*-clonetmp` and drops what it
+  finds. It needs only the source connection string, so it works even when nothing else does.
+
+```powershell
+.\clone-all.ps1 -CleanupOrphans -SourceEnvVar SOURCE_SQL_CONNSTR
 ```
 
 ### Cloning a DB whose connection string has no `Initial Catalog`
@@ -112,6 +149,40 @@ DB:
 ```powershell
 .\clone-all.ps1 -SourceEnvVar MY_SHARED_CONNSTR -SourceDb the_db_to_clone -LocalDb my_local_db
 ```
+
+### Cloning a table's schema but not its data
+
+Pass `-ExcludeTableData` with one or more tables to clone **empty** — useful for a huge
+audit/log table, or one holding data you don't want on your laptop. The rows are deleted
+**on the temporary copy** before the export, so the source is untouched, the `.bacpac`
+shrinks, and the table still exists locally with its schema, indexes and constraints —
+just 0 rows:
+
+```powershell
+.\clone-all.ps1 -ExcludeTableData dbo.AuditLog, dbo.EmailQueue, reporting.Snapshots
+```
+
+Names may be `schema.table` or bracketed (`[dbo].[AuditLog]`); an unqualified `AuditLog`
+means `dbo.AuditLog`. The env var `EXCLUDE_TABLE_DATA` works as a fallback and accepts a
+comma/semicolon separated list:
+
+```powershell
+$env:EXCLUDE_TABLE_DATA = 'dbo.AuditLog;dbo.EmailQueue'
+```
+
+Two guards run **before** the billed copy is created, so a mistake costs nothing:
+
+- every named table must exist in the source, and
+- no table *outside* the list may reference a table *inside* it by foreign key —
+  otherwise the clone would contain child rows whose parents are gone. The error names
+  the referencing tables so you can add them to the list.
+
+Verification still passes with no special-casing: the table is empty on both the copy and
+the local DB, so Phase 4 compares 0 against 0.
+
+The wipe uses `TRUNCATE TABLE` where SQL Server allows it. A table that other tables
+reference by foreign key cannot be truncated at all, so those fall back to `DELETE` —
+correct, but slower on a very large table; the log says which path each table took.
 
 ### Parameters
 
@@ -128,8 +199,11 @@ DB:
 | `-CopyDbName`              | `<sourceDb>-clonetmp`           | Name of the temporary Azure copy. |
 | `-BacpacPath`              | `<WorkDir>\<sourceDb>.bacpac`   | Where the `.bacpac` is written. |
 | `-WorkDir`                 | *(script folder)*               | Folder for the `.bacpac` and `clone-all.log`. |
+| `-ExcludeTableData`        | *(none, or env `EXCLUDE_TABLE_DATA`)* | Tables to clone **empty** (schema yes, rows no). `schema.table`, `[schema].[table]` or bare `table` (= `dbo`). Rows are wiped on the temp copy, never on the source. |
+| `-CleanupOrphans`          | off                             | Drop every leftover `*-clonetmp` copy on the source Azure server and exit. Needs only the source connection string — no local password, no `sqlpackage`, no `-SourceDb`. Use it after a run that was killed hard. |
+| `-ExportOnly`              | off                             | Stop once the `.bacpac` exists: runs phases 0–2, **skips the import (3) and the verify (4)**, and still runs phase 5 so the Azure copy does not keep billing. The local database is never opened, created or dropped. Rejected together with `-KeepBacpac:$false`, which would delete the only output. |
 | `-KeepCopy`                | off                             | Keep the Azure copy at the end (it keeps billing). |
-| `-KeepBacpac`              | off                             | Keep the local `.bacpac` at the end. |
+| `-KeepBacpac`              | **on**                          | Keep the local `.bacpac` in `-WorkDir` at the end. Pass `-KeepBacpac:$false` to delete it after a verified import. |
 
 ---
 
@@ -142,9 +216,12 @@ When the run finishes with `===== DONE ... =====`:
   client at `localhost,1433`.
 - Its schema and data are a verified clone of the source: **every application table's
   row count matches** the source copy (the only intentional exception is
-  `dbo.sysdiagrams`, which `.bacpac` excludes by design).
-- The Azure copy is **dropped** (billing stopped) and the local `.bacpac` is removed,
-  unless you passed `-KeepCopy` / `-KeepBacpac`.
+  `dbo.sysdiagrams`, which `.bacpac` excludes by design). Tables listed in
+  `-ExcludeTableData` exist locally with their full schema and 0 rows.
+- The Azure copy is **dropped** (billing stopped) unless you passed `-KeepCopy`.
+- The `.bacpac` is **left in `-WorkDir`** (the log prints its path and size) unless you
+  passed `-KeepBacpac:$false`. It is git-ignored, but it is a full copy of the data — delete
+  it when you no longer need it.
 - A full timestamped transcript is in **`clone-all.log`** next to the script.
 
 If verification fails, the script **keeps the Azure copy** and exits non-zero so you
@@ -179,3 +256,5 @@ can retry; it prints the exact `DROP DATABASE` to run when you're done.
 | `CREATE DATABASE ... AS COPY OF` permission error | The source login needs `dbmanager` (or server admin) on `master`. |
 | Can't connect to `localhost,1433` | Is the container up? `docker compose ps`. Password must match `LOCAL_SQL_PASSWORD`. |
 | `Copy not Online within 90 min` | Large DB / low tier — rerun, or force a higher `-CopyTier`. |
+| `-ExcludeTableData would orphan rows via FK` | A table you did **not** exclude has an FK into one you did. Add the listed referencing table(s) to `-ExcludeTableData`, or remove the referenced one. Nothing was copied. |
+| `-ExcludeTableData names table(s) that do not exist` | Typo or wrong schema — an unqualified name means `dbo`. Nothing was copied. |
